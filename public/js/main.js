@@ -1,4 +1,4 @@
-﻿(() => {
+(() => {
   'use strict';
 
   // Update the detailed cursor on movement only, with one coalesced animation frame.
@@ -6,40 +6,39 @@
   const sakuraCursor = document.querySelector('.sakura-cursor');
   if (finePointer.matches && sakuraCursor) {
     document.documentElement.classList.add('sakura-pointer');
-    let lastPetalAt = 0;
+    let lastPetalAt = 0, activeTrailPetals = 0;
     let lastX = -1, lastY = -1;
-    let pointerX = 0, pointerY = 0, cursorFrame = 0;
+    let pointerX = 0, pointerY = 0, pointerTarget = null, cursorFrame = 0, pointerInside = false;
+    const reducedCursorMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
     const hoverable = 'a,button,input,textarea,select,[data-copy],[role="button"]';
-    const paintCursor = () => {
-      sakuraCursor.style.transform = `translate3d(${pointerX}px, ${pointerY}px, 0) translate(-50%, -50%)`;
+    const paintCursor = time => {
       cursorFrame = 0;
+      if (!pointerInside || document.hidden) return;
+      sakuraCursor.style.transform = `translate3d(${pointerX}px, ${pointerY}px, 0) translate(-50%, -50%)`;
+      sakuraCursor.classList.add('is-visible');
+      sakuraCursor.classList.toggle('is-interactive', Boolean(pointerTarget?.closest?.(hoverable)));
+      if (reducedCursorMotion.matches || time - lastPetalAt < 36 || Math.abs(pointerX - lastX) + Math.abs(pointerY - lastY) <= 2) return;
+      lastPetalAt = time; lastX = pointerX; lastY = pointerY;
+      const count = Math.random() < .32 ? 2 : 1;
+      for (let i = 0; i < count && activeTrailPetals < 28; i++) {
+        const petal = document.createElement('i');
+        petal.className = 'sakura-trail-petal';
+        petal.style.setProperty('--start-x', `${pointerX + (Math.random() - .5) * 8}px`);
+        petal.style.setProperty('--start-y', `${pointerY + (Math.random() - .5) * 8}px`);
+        petal.style.setProperty('--drift', `${(Math.random() - .5) * 65}px`);
+        petal.style.setProperty('--drop', `${58 + Math.random() * 65}px`);
+        petal.style.setProperty('--spin', `${(Math.random() - .5) * 240}deg`);
+        petal.style.setProperty('--fall-time', `${1.2 + Math.random() * .4}s`);
+        document.body.append(petal); activeTrailPetals++;
+        window.setTimeout(() => { petal.remove(); activeTrailPetals = Math.max(0, activeTrailPetals - 1); }, 1800);
+      }
     };
     window.addEventListener('mousemove', event => {
-      const x = event.clientX, y = event.clientY;
-      pointerX = x; pointerY = y;
+      pointerX = event.clientX; pointerY = event.clientY; pointerTarget = event.target; pointerInside = true;
       if (!cursorFrame) cursorFrame = requestAnimationFrame(paintCursor);
-      sakuraCursor.classList.add('is-visible');
-      sakuraCursor.classList.toggle('is-interactive', Boolean(event.target.closest?.(hoverable)));
-      const now = performance.now();
-      if (now - lastPetalAt >= 36 && (Math.abs(x - lastX) + Math.abs(y - lastY) > 2)) {
-        lastPetalAt = now; lastX = x; lastY = y;
-        const count = Math.random() < .32 ? 2 : 1;
-        for (let i = 0; i < count; i++) {
-          const petal = document.createElement('i');
-          petal.className = 'sakura-trail-petal';
-          petal.style.setProperty('--start-x', `${x + (Math.random() - .5) * 8}px`);
-          petal.style.setProperty('--start-y', `${y + (Math.random() - .5) * 8}px`);
-          petal.style.setProperty('--drift', `${(Math.random() - .5) * 65}px`);
-          petal.style.setProperty('--drop', `${58 + Math.random() * 65}px`);
-          petal.style.setProperty('--spin', `${(Math.random() - .5) * 240}deg`);
-          petal.style.setProperty('--fall-time', `${1.2 + Math.random() * .4}s`);
-          document.body.append(petal);
-          window.setTimeout(() => petal.remove(), 1800);
-        }
-      }
     }, { passive: true });
     window.addEventListener('mouseout', event => {
-      if (!event.relatedTarget) sakuraCursor.classList.remove('is-visible');
+      if (!event.relatedTarget) { pointerInside = false; sakuraCursor.classList.remove('is-visible'); }
     }, { passive: true });
     window.addEventListener('blur', () => sakuraCursor.classList.remove('is-visible'));
     window.addEventListener('pagehide', () => sakuraCursor.classList.remove('is-visible'));
@@ -99,32 +98,66 @@
     const sampler = document.createElement('canvas');
     const sampleCtx = sampler.getContext('2d', { willReadFrequently: true });
     const colors = ['#FFB7C5', '#FFC8DD', '#FFAFCC', '#F8EDEB', '#E0B1CB'];
-    const particles = [];
+    const particles = [], ambient = [];
+    const petalSprites = Object.create(null), ambientSprites = Object.create(null);
     let width = 0, height = 0, dpr = 1, scrollProgress = 0, targetScrollProgress = 0, frame = 0;
+    let canvasRunning = false, lastFrameTime = 0, resizeTimer = 0, initialized = false;
+    let heroVisible = !('IntersectionObserver' in window);
     const pointer = { x: -1000, y: -1000 };
-    window.addEventListener('mousemove', event => { pointer.x = event.clientX; pointer.y = event.clientY; }, { passive: true });
-    window.addEventListener('mouseleave', () => { pointer.x = -1000; pointer.y = -1000; }, { passive: true });
-    let canvasRunning = false;
-    const ambient = [];
-    let lastFrameTime = 0;
+    const hero = canvas.closest('.hero') || canvas;
+    const motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+    function createSprite(color, ambientPetal) {
+      const sprite = document.createElement('canvas');
+      sprite.width = ambientPetal ? 24 : 40;
+      sprite.height = ambientPetal ? 24 : 40;
+      const spriteCtx = sprite.getContext('2d');
+      const unit = ambientPetal ? 3 : 3.2;
+      spriteCtx.translate(sprite.width / 2, sprite.height / 2);
+      spriteCtx.scale(unit, unit);
+      spriteCtx.fillStyle = color;
+      spriteCtx.shadowColor = color;
+      spriteCtx.shadowBlur = ambientPetal ? 5 : 7;
+      spriteCtx.beginPath();
+      if (ambientPetal) {
+        spriteCtx.ellipse(0, 0, .72, 1, .35, 0, Math.PI * 2);
+      } else {
+        spriteCtx.moveTo(0, .95);
+        spriteCtx.bezierCurveTo(-.15, .45, -1.1, .25, -.92, -.35);
+        spriteCtx.bezierCurveTo(-.78, -.88, -.25, -.96, 0, -.53);
+        spriteCtx.bezierCurveTo(.25, -.96, .78, -.88, .92, -.35);
+        spriteCtx.bezierCurveTo(1.1, .25, .15, .45, 0, .95);
+      }
+      spriteCtx.fill();
+      const pixels = spriteCtx.getImageData(0, 0, sprite.width, sprite.height).data;
+      let left = sprite.width, top = sprite.height, right = 0, bottom = 0;
+      for (let y = 0; y < sprite.height; y++) for (let x = 0; x < sprite.width; x++) {
+        if (pixels[(y * sprite.width + x) * 4 + 3] < 4) continue;
+        if (x < left) left = x; if (x > right) right = x;
+        if (y < top) top = y; if (y > bottom) bottom = y;
+      }
+      const cropped = document.createElement('canvas');
+      cropped.width = Math.max(1, right - left + 1); cropped.height = Math.max(1, bottom - top + 1);
+      cropped.getContext('2d').drawImage(sprite, left, top, cropped.width, cropped.height, 0, 0, cropped.width, cropped.height);
+      cropped.originX = left + cropped.width / 2 - sprite.width / 2;
+      cropped.originY = top + cropped.height / 2 - sprite.height / 2;
+      return cropped;
+    }
+    colors.forEach(color => {
+      petalSprites[color] = createSprite(color, false);
+      ambientSprites[color] = createSprite(color, true);
+    });
 
     function resetAmbient() {
       ambient.length = 0;
-      for (let i = 0; i < 90; i++) ambient.push({ x: Math.random() * width, y: Math.random() * height,
-        size: 1.4 + Math.random() * 2.6, vx: (Math.random() - .5) * 7, vy: 2 + Math.random() * 8,
-        angle: Math.random() * Math.PI * 2, spin: (Math.random() - .5) * .75,
-        sway: Math.random() * 1.5 + .4, phase: Math.random() * Math.PI * 2,
-        color: colors[Math.floor(Math.random() * colors.length)] });
-    }
-
-    function resize() {
-      const rect = canvas.getBoundingClientRect();
-      width = rect.width; height = rect.height;
-      dpr = Math.min(window.devicePixelRatio || 1, 2);
-      canvas.width = Math.round(width * dpr); canvas.height = Math.round(height * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      buildParticles();
-      resetAmbient();
+      for (let i = 0; i < 90; i++) {
+        const color = colors[Math.floor(Math.random() * colors.length)];
+        ambient.push({ x: Math.random() * width, y: Math.random() * height,
+          size: 1.4 + Math.random() * 2.6, vx: (Math.random() - .5) * 7, vy: 2 + Math.random() * 8,
+          angle: Math.random() * Math.PI * 2, spin: (Math.random() - .5) * .75,
+          sway: Math.random() * 1.5 + .4, phase: Math.random() * Math.PI * 2,
+          color, sprite: ambientSprites[color] });
+      }
     }
 
     function buildParticles() {
@@ -134,112 +167,147 @@
       const fontSize = Math.min(width * .75, 136);
       sampleCtx.font = `700 ${fontSize}px "Playfair Display", Georgia, serif`;
       sampleCtx.textAlign = 'center'; sampleCtx.textBaseline = 'middle'; sampleCtx.fillStyle = '#fff';
-      const centerX = sampler.width / 2, centerY = sampler.height / 2;
-      sampleCtx.fillText('LOEWE SING', centerX, centerY, width * .94);
+      sampleCtx.fillText('LOEWE SING', sampler.width / 2, sampler.height / 2, width * .94);
       const data = sampleCtx.getImageData(0, 0, sampler.width, sampler.height).data;
       const gap = width < 600 ? 3.3 : 3.2;
-      for (let y = 0; y < sampler.height; y += gap) {
-        for (let x = 0; x < sampler.width; x += gap) {
+      const particleLimit = 4200;
+      for (let y = 0; y < sampler.height && particles.length < particleLimit; y += gap) {
+        for (let x = 0; x < sampler.width && particles.length < particleLimit; x += gap) {
           if (data[(Math.floor(y) * sampler.width + Math.floor(x)) * 4 + 3] < 110) continue;
+          const color = colors[Math.floor(Math.random() * colors.length)];
           particles.push({ baseX: x, baseY: y, vx: .95 + Math.random() * .9,
             vy: (Math.random() - .5) * 2, angle: Math.random() * Math.PI * 2,
-            size: 2.1 + Math.random() * 1.6,
-            color: colors[Math.floor(Math.random() * colors.length)], phase: Math.random() * Math.PI * 2,
-            rotation: Math.random() * Math.PI * 2, seed: Math.random() });
+            size: 2.1 + Math.random() * 1.6, color, sprite: petalSprites[color],
+            phase: Math.random() * Math.PI * 2, rotation: Math.random() * Math.PI * 2,
+            seed: Math.random() });
         }
       }
     }
 
+    function resize(force = false) {
+      const rect = canvas.getBoundingClientRect();
+      const nextWidth = rect.width, nextHeight = rect.height;
+      const nextDpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      if (!force && initialized && Math.abs(nextWidth - width) < 1 && Math.abs(nextHeight - height) < 1 && nextDpr === dpr) return;
+      width = nextWidth; height = nextHeight; dpr = nextDpr;
+      canvas.width = Math.max(1, Math.round(width * dpr));
+      canvas.height = Math.max(1, Math.round(height * dpr));
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      buildParticles(); resetAmbient(); initialized = true;
+    }
+
     function updateScroll() { targetScrollProgress = Math.max(0, Math.min(1, window.scrollY / 650)); }
+    function drawSprite(sprite, x, y, rotation, size, baseUnit, alpha) {
+      const cosine = Math.cos(rotation), sine = Math.sin(rotation);
+      const scale = size / baseUnit;
+      const drawWidth = sprite.width * scale, drawHeight = sprite.height * scale;
+      ctx.setTransform(dpr * cosine, dpr * sine, -dpr * sine, dpr * cosine, dpr * x, dpr * y);
+      ctx.globalAlpha = alpha;
+      ctx.drawImage(sprite, -drawWidth / 2 + sprite.originX * scale, -drawHeight / 2 + sprite.originY * scale, drawWidth, drawHeight);
+    }
+
+    function drawStatic() {
+      if (!initialized) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, width, height);
+      for (const petal of ambient) drawSprite(petal.sprite, petal.x, petal.y, petal.angle, petal.size, 3, .22);
+      for (const petal of particles) drawSprite(petal.sprite, petal.baseX, petal.baseY, petal.rotation, petal.size, 3.2, .91);
+      ctx.globalAlpha = 1;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    function canAnimate() { return !document.hidden && heroVisible && !motionPreference.matches; }
+    function stopCanvas() {
+      canvasRunning = false;
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0; lastFrameTime = 0;
+    }
+    function syncCanvas() {
+      if (!initialized) resize();
+      if (canAnimate()) {
+        if (canvasRunning) return;
+        canvasRunning = true; lastFrameTime = 0;
+        updateScroll(); frame = requestAnimationFrame(draw);
+      } else {
+        stopCanvas();
+        if (motionPreference.matches && !document.hidden) drawStatic();
+      }
+    }
 
     function draw(time) {
-      if (!canvasRunning) return;
+      if (!canvasRunning || !canAnimate()) { syncCanvas(); return; }
       frame = requestAnimationFrame(draw);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
       const elapsed = lastFrameTime ? Math.min((time - lastFrameTime) / 1000, .05) : 0;
       lastFrameTime = time;
-      const centerX = canvas.width / 2;
-      // Time-based easing keeps the return to the sampled lettering smooth and quick.
       const easingTime = targetScrollProgress < scrollProgress ? .34 : .45;
       scrollProgress += (targetScrollProgress - scrollProgress) * (1 - Math.exp(-elapsed / easingTime));
       if (Math.abs(targetScrollProgress - scrollProgress) < .0005) scrollProgress = targetScrollProgress;
       const dispersal = scrollProgress * Math.max(width * 2.15, 1100);
+
       for (const petal of ambient) {
         petal.x += (petal.vx + Math.sin(time * .00035 + petal.phase) * petal.sway * 4) * elapsed;
         petal.y += petal.vy * elapsed;
         const dx = petal.x - pointer.x, dy = petal.y - pointer.y, distance2 = dx * dx + dy * dy;
-        if (distance2 < 10000 && distance2 > 1) { const force = (1 - Math.sqrt(distance2) / 100) * 22 * elapsed; petal.x += dx / Math.sqrt(distance2) * force; petal.y += dy / Math.sqrt(distance2) * force; }
+        if (distance2 < 10000 && distance2 > 1) {
+          const force = (1 - Math.sqrt(distance2) / 100) * 22 * elapsed;
+          petal.x += dx / Math.sqrt(distance2) * force; petal.y += dy / Math.sqrt(distance2) * force;
+        }
         petal.angle += petal.spin * elapsed;
         if (petal.y > height + 14) { petal.y = -14; petal.x = Math.random() * width; }
         if (petal.x < -14) petal.x = width + 14;
         if (petal.x > width + 14) petal.x = -14;
-        ctx.save(); ctx.translate(petal.x, petal.y); ctx.rotate(petal.angle + Math.sin(time * .0004 + petal.phase) * .18); ctx.globalAlpha = .16 + .13 * (.5 + .5 * Math.sin(time * .00035 + petal.phase));
-        ctx.fillStyle = petal.color; ctx.shadowColor = petal.color; ctx.shadowBlur = 5;
-        ctx.beginPath(); ctx.ellipse(0, 0, petal.size * .72, petal.size, .35, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+        const rotation = petal.angle + Math.sin(time * .0004 + petal.phase) * .18;
+        const alpha = .16 + .13 * (.5 + .5 * Math.sin(time * .00035 + petal.phase));
+        drawSprite(petal.sprite, petal.x, petal.y, rotation, petal.size, 3, alpha);
       }
-      for (const p of particles) {
-        const sway = Math.sin(time * .00055 + p.phase);
-        const particleX = p.baseX * dpr;
-        const particleY = p.baseY * dpr;
-        const distanceFactor = particleX - centerX;
+
+      const centerX = width / 2;
+      for (const petal of particles) {
+        const sway = Math.sin(time * .00055 + petal.phase);
+        const distanceFactor = petal.baseX - centerX;
         const side = distanceFactor < 0 ? -1 : 1;
         const normalizedDistance = Math.abs(distanceFactor) / Math.max(1, centerX);
-        const verticalFromCenter = (particleY - canvas.height / 2) / Math.max(1, canvas.height / 2);
-        const outward = dispersal * p.vx;
-        // The two halves travel outwards while their vertical component fans into
-        // mirrored diagonals, forming a broad bowtie around the canvas center.
-        const x = p.baseX + side * (outward * (.72 + normalizedDistance * .42) + sway * scrollProgress * 9);
-        // Particles near the center axis fan most strongly up/down; samples
-        // toward either edge keep a shallower mirrored diagonal trajectory.
+        const verticalFromCenter = (petal.baseY - height / 2) / Math.max(1, height / 2);
+        const outward = dispersal * petal.vx;
+        const x = petal.baseX + side * (outward * (.72 + normalizedDistance * .42) + sway * scrollProgress * 9);
         const centerFan = 1 - Math.min(1, normalizedDistance);
         const verticalFan = outward * (.16 + centerFan * .62);
         const diagonalSlant = side * (1 - centerFan) * height * .28;
-        const y = p.baseY + scrollProgress * (
-          verticalFromCenter * verticalFan + diagonalSlant +
-          Math.sin(time * .0007 + p.phase) * 2.2 + p.vy * verticalFan * .22
-        );
+        const y = petal.baseY + scrollProgress * (verticalFromCenter * verticalFan + diagonalSlant + Math.sin(time * .0007 + petal.phase) * 2.2 + petal.vy * verticalFan * .22);
         const alpha = Math.max(0, 1 - Math.pow(scrollProgress, 1.15) * 1.08);
         if (alpha <= 0 || x < -20 || x > width + 20) continue;
-        const size = p.size * (1 + scrollProgress * .3 * Math.sin(time * .0008 + p.phase));
-        ctx.save(); ctx.translate(x, y); ctx.rotate(p.rotation + scrollProgress * (sway * .2 + side * 2.8 + Math.sin(p.angle) * 1.5));
-        ctx.globalAlpha = alpha * (.91 + scrollProgress * .09 * Math.sin(time * .001 + p.phase));
-        ctx.fillStyle = p.color; ctx.shadowColor = p.color; ctx.shadowBlur = size * 2.2;
-        // Five rounded lobes and a shallow notch form a recognizable blossom petal.
-        ctx.beginPath(); ctx.moveTo(0, size * .95); ctx.bezierCurveTo(-size * .15, size * .45, -size * 1.1, size * .25, -size * .92, -size * .35);
-        ctx.bezierCurveTo(-size * .78, -size * .88, -size * .25, -size * .96, 0, -size * .53);
-        ctx.bezierCurveTo(size * .25, -size * .96, size * .78, -size * .88, size * .92, -size * .35);
-        ctx.bezierCurveTo(size * 1.1, size * .25, size * .15, size * .45, 0, size * .95); ctx.fill();
-        ctx.restore();
+        const size = petal.size * (1 + scrollProgress * .3 * Math.sin(time * .0008 + petal.phase));
+        const rotation = petal.rotation + scrollProgress * (sway * .2 + side * 2.8 + Math.sin(petal.angle) * 1.5);
+        const opacity = alpha * (.91 + scrollProgress * .09 * Math.sin(time * .001 + petal.phase));
+        drawSprite(petal.sprite, x, y, rotation, size, 3.2, opacity);
       }
+      ctx.globalAlpha = 1;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
 
-    function stopCanvas() {
-      canvasRunning = false;
-      if (frame) cancelAnimationFrame(frame);
-      frame = 0;
+    function scheduleResize(force = false) {
+      window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => { resize(force); syncCanvas(); }, 120);
     }
-
-    function startCanvas() {
-      stopCanvas();
-      canvasRunning = true;
-      lastFrameTime = 0;
-      resize();
-      updateScroll();
-      frame = requestAnimationFrame(draw);
-    }
-
-    window.addEventListener('resize', () => { if (canvasRunning) resize(); }, { passive: true });
+    window.addEventListener('mousemove', event => { pointer.x = event.clientX; pointer.y = event.clientY; }, { passive: true });
+    window.addEventListener('mouseleave', () => { pointer.x = -1000; pointer.y = -1000; }, { passive: true });
+    window.addEventListener('resize', scheduleResize, { passive: true });
     window.addEventListener('scroll', updateScroll, { passive: true });
-    document.fonts?.ready.then(() => { if (canvasRunning) resize(); });
+    document.addEventListener('visibilitychange', syncCanvas);
+    motionPreference.addEventListener?.('change', syncCanvas);
+    if ('IntersectionObserver' in window) {
+      const heroObserver = new IntersectionObserver(entries => {
+        heroVisible = entries.some(entry => entry.isIntersecting);
+        syncCanvas();
+      }, { threshold: 0.01 });
+      heroObserver.observe(hero);
+    }
+    document.fonts?.ready.then(() => scheduleResize(true));
     window.addEventListener('pagehide', stopCanvas);
-    window.addEventListener('pageshow', event => {
-      const navigationType = window.performance?.getEntriesByType?.('navigation')?.[0]?.type;
-      if (event.persisted || navigationType === 'back_forward') startCanvas();
-      document.querySelectorAll('.falling-petal').forEach(petal => {
-        petal.style.animationPlayState = 'running';
-      });
-    });
-    startCanvas();
+    window.addEventListener('pageshow', syncCanvas);
+    resize(); syncCanvas();
   }
   // Static, high-density blossom canopy: draw once and only redraw after resize.
   const canopy = document.getElementById('blossom-canopy');
@@ -248,7 +316,7 @@
     const canopyBase = document.getElementById('canopy-base');
     const canopyBaseCtx = canopyBase?.getContext('2d', { alpha: true });
     const blossomColors = ['#FFB7C5', '#FFC8DD', '#FFAFCC', '#F8EDEB', '#E0B1CB'];
-    let canopyFrame = 0;
+    let canopyFrame = 0, canopyResizeTimer = 0;
     let canopySeed = 0x51A7;
     const random = () => {
       canopySeed = (canopySeed * 1664525 + 1013904223) >>> 0;
@@ -275,10 +343,9 @@
       canopyCtx.globalAlpha = 1;
     }
 
-    function renderCanopy() {
-      const bounds = canopy.getBoundingClientRect();
+    function renderCanopy(bounds, cardBoundsList) {
       if (!bounds.width || !bounds.height) return;
-      const ratio = Math.min(window.devicePixelRatio || 1, 2);
+      const ratio = Math.min(window.devicePixelRatio || 1, 1.5);
       canopy.width = Math.round(bounds.width * ratio);
       canopy.height = Math.round(bounds.height * ratio);
       canopyCtx.setTransform(ratio, 0, 0, ratio, 0, 0);
@@ -373,9 +440,7 @@
       fadeCenter(canopyCtx);
 
       // Keep the translucent project cards and their text completely free of foliage.
-      const orchard = canopy.closest('.orchard');
-      orchard?.querySelectorAll('.charm-card').forEach(card => {
-        const cardBounds = card.getBoundingClientRect();
+      for (const cardBounds of cardBoundsList) {
         const padding = 10;
         canopyCtx.clearRect(
           cardBounds.left - bounds.left - padding,
@@ -389,19 +454,26 @@
           cardBounds.width + padding * 2,
           cardBounds.height + padding * 2
         );
-      });
+      }
     }
 
     function scheduleCanopyDraw() {
-      if (canopyFrame) cancelAnimationFrame(canopyFrame);
-      canopyFrame = requestAnimationFrame(() => {
-        canopyFrame = 0;
-        renderCanopy();
-      });
+      window.clearTimeout(canopyResizeTimer);
+      canopyResizeTimer = window.setTimeout(() => {
+        const bounds = canopy.getBoundingClientRect();
+        const cardBoundsList = [];
+        canopy.closest('.orchard')?.querySelectorAll('.charm-card').forEach(card => {
+          const rect = card.getBoundingClientRect();
+          cardBoundsList.push({ left: rect.left, top: rect.top, width: rect.width, height: rect.height });
+        });
+        if (canopyFrame) cancelAnimationFrame(canopyFrame);
+        canopyFrame = requestAnimationFrame(() => { canopyFrame = 0; renderCanopy(bounds, cardBoundsList); });
+      }, 120);
     }
 
     window.addEventListener('resize', scheduleCanopyDraw, { passive: true });
     window.addEventListener('pagehide', () => {
+      window.clearTimeout(canopyResizeTimer);
       if (canopyFrame) cancelAnimationFrame(canopyFrame);
     }, { once: true });
     scheduleCanopyDraw();
@@ -415,7 +487,12 @@
     const title = dialog.querySelector('#dialog-title');
     const category = dialog.querySelector('#dialog-category');
     const description = dialog.querySelector('.dialog-description');
-    const details = dialog.querySelector('.dialog-details');
+    const solution = dialog.querySelector('.dialog-solution');
+    const solutionSection = dialog.querySelector('.dialog-solution-section');
+    const role = dialog.querySelector('.dialog-role');
+    const challenges = dialog.querySelector('.dialog-challenges');
+    const screenshots = dialog.querySelector('.dialog-screenshots');
+    const gallery = dialog.querySelector('.dialog-gallery');
     const tech = dialog.querySelector('.dialog-tech');
     const links = dialog.querySelector('.dialog-links');
     document.querySelectorAll('.project-charm').forEach(button => {
@@ -424,8 +501,31 @@
         if (!project) return;
         title.textContent = project.title || 'Project';
         category.textContent = project.category || 'Selected work';
-        description.textContent = project.description || '';
-        details.textContent = project.details || '';
+        const renderDetail = (node, content) => {
+          node.replaceChildren();
+          if (Array.isArray(content)) {
+            const list = document.createElement('ul');
+            list.append(...content.map(line => { const item = document.createElement('li'); item.textContent = line; return item; }));
+            node.append(list);
+          } else node.textContent = content || '';
+        };
+        renderDetail(description, project.overview || project.description);
+        renderDetail(solution, project.solution);
+        solutionSection.hidden = !Array.isArray(project.solution) || project.solution.length === 0;
+        renderDetail(role, project.role || project.details);
+        renderDetail(challenges, project.challenges);
+        gallery.replaceChildren(...(Array.isArray(project.screenshots) ? project.screenshots : []).map(item => {
+          const figure = document.createElement('figure');
+          if (item.src) {
+            const link = document.createElement('a'); link.href = item.src; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.setAttribute('aria-label', `Open ${item.caption} image`);
+            const image = document.createElement('img'); image.src = item.src; image.alt = item.caption; image.loading = 'lazy'; link.append(image); figure.append(link);
+          } else {
+            const placeholder = document.createElement('div'); placeholder.className = 'dialog-gallery-placeholder'; placeholder.setAttribute('aria-label', `${item.caption} image placeholder`); placeholder.textContent = 'Image to be added'; figure.append(placeholder);
+          }
+          const caption = document.createElement('figcaption'); caption.textContent = item.caption;
+          figure.append(caption); return figure;
+        }));
+        screenshots.hidden = gallery.children.length === 0;
         tech.replaceChildren(...(Array.isArray(project.tech) ? project.tech : []).map(label => {
           const tag = document.createElement('span'); tag.textContent = label; return tag;
         }));
@@ -434,15 +534,27 @@
           if (!href) return;
           const link = document.createElement('a'); link.href = href; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = `${label} â†—`; links.append(link);
         });
-        if (!links.children.length) {
+        if (!links.children.length && project.title !== 'CitySprout — SG Green Plan 2030' && !project.title.startsWith('PawCare —')) {
           const note = document.createElement('span'); note.className = 'dialog-link-note'; note.textContent = 'Project links coming soon'; links.append(note);
         }
         if (typeof dialog.showModal === 'function') dialog.showModal(); else dialog.setAttribute('open', '');
         dialog.dispatchEvent(new Event('open'));
       });
     });
+    const filterButtons = document.querySelectorAll('.project-filter');
+    filterButtons.forEach(filterButton => filterButton.addEventListener('click', () => {
+      const selected = filterButton.dataset.filter;
+      filterButtons.forEach(button => {
+        const active = button === filterButton;
+        button.classList.toggle('is-active', active);
+        button.setAttribute('aria-pressed', String(active));
+      });
+      document.querySelectorAll('.project-charm').forEach(card => {
+        card.hidden = selected !== 'All' && card.dataset.category !== selected;
+      });
+    }));
     const openProjectFromHash = () => {
-      const match = window.location.hash.match(/^#project-(0[1-4])$/);
+      const match = window.location.hash.match(/^#project-(0[1-5])$/);
       if (!match) return;
       const target = document.getElementById(`project-${match[1]}`);
       if (!target) return;
@@ -476,10 +588,38 @@
     } else {
       const fallingCtx = fallingCanvas.getContext('2d', { alpha: true });
       const fallingColors = ['#F8EDEB', '#FFC8DD', '#FFB7C5', '#E0B1CB'];
+      const fallingSprites = Object.create(null);
       const fallingPool = [];
       const particleCount = viewportPetals ? 48 : 64;
       let width = 0, height = 0, pixelRatio = 1, fallingFrame = 0, lastTime = 0;
-      let running = false, modalOpen = false, inView = viewportPetals || !('IntersectionObserver' in window);
+      let running = false, modalOpen = false, inView = viewportPetals || !('IntersectionObserver' in window), fallingResizeTimer = 0;
+
+      function makeFallingSprite(color) {
+        const sprite = document.createElement('canvas');
+        sprite.width = 36; sprite.height = 36;
+        const spriteCtx = sprite.getContext('2d');
+        spriteCtx.translate(18, 18); spriteCtx.scale(3, 3);
+        spriteCtx.fillStyle = color; spriteCtx.shadowColor = color; spriteCtx.shadowBlur = 2.5;
+        spriteCtx.beginPath(); spriteCtx.moveTo(0, 4);
+        spriteCtx.bezierCurveTo(-.48, 1.8, -4, 1, -3.36, -1.2);
+        spriteCtx.bezierCurveTo(-2.6, -3.4, -.8, -3.6, 0, -2);
+        spriteCtx.bezierCurveTo(.8, -3.6, 2.6, -3.4, 3.36, -1.2);
+        spriteCtx.bezierCurveTo(4, 1, .48, 1.8, 0, 4); spriteCtx.fill();
+        const pixels = spriteCtx.getImageData(0, 0, sprite.width, sprite.height).data;
+        let left = sprite.width, top = sprite.height, right = 0, bottom = 0;
+        for (let y = 0; y < sprite.height; y++) for (let x = 0; x < sprite.width; x++) {
+          if (pixels[(y * sprite.width + x) * 4 + 3] < 4) continue;
+          if (x < left) left = x; if (x > right) right = x;
+          if (y < top) top = y; if (y > bottom) bottom = y;
+        }
+        const cropped = document.createElement('canvas');
+        cropped.width = Math.max(1, right - left + 1); cropped.height = Math.max(1, bottom - top + 1);
+        cropped.getContext('2d').drawImage(sprite, left, top, cropped.width, cropped.height, 0, 0, cropped.width, cropped.height);
+        cropped.originX = left + cropped.width / 2 - sprite.width / 2;
+        cropped.originY = top + cropped.height / 2 - sprite.height / 2;
+        return cropped;
+      }
+      fallingColors.forEach(color => { fallingSprites[color] = makeFallingSprite(color); });
 
       function spawnPetal(petal, initial = false) {
         const fromLeftTree = Math.random() < .5;
@@ -495,6 +635,7 @@
         petal.angle = Math.random() * Math.PI * 2;
         petal.alpha = .24 + Math.random() * .34;
         petal.color = fallingColors[Math.floor(Math.random() * fallingColors.length)];
+        petal.sprite = fallingSprites[petal.color];
       }
 
       function resizeFallingCanvas() {
@@ -527,22 +668,16 @@
           if (petal.y > height + 16) spawnPetal(petal);
           if (petal.x < -16) petal.x = width + 16;
           if (petal.x > width + 16) petal.x = -16;
-          fallingCtx.save();
-          fallingCtx.translate(petal.x, petal.y);
-          fallingCtx.rotate(petal.angle + Math.sin(time * .0004 + petal.phase) * .16);
+          const rotation = petal.angle + Math.sin(time * .0004 + petal.phase) * .16;
+          const cosine = Math.cos(rotation), sine = Math.sin(rotation);
+          const spriteScale = petal.size / 12;
+          const spriteWidth = petal.sprite.width * spriteScale, spriteHeight = petal.sprite.height * spriteScale;
+          fallingCtx.setTransform(pixelRatio * cosine, pixelRatio * sine, -pixelRatio * sine, pixelRatio * cosine, pixelRatio * petal.x, pixelRatio * petal.y);
           fallingCtx.globalAlpha = petal.alpha;
-          fallingCtx.fillStyle = petal.color;
-          fallingCtx.shadowColor = petal.color;
-          fallingCtx.shadowBlur = 2.5;
-          fallingCtx.beginPath();
-          fallingCtx.moveTo(0, petal.size);
-          fallingCtx.bezierCurveTo(-petal.size * .12, petal.size * .45, -petal.size, petal.size * .25, -petal.size * .84, -petal.size * .3);
-          fallingCtx.bezierCurveTo(-petal.size * .65, -petal.size * .85, -petal.size * .2, -petal.size * .9, 0, -petal.size * .5);
-          fallingCtx.bezierCurveTo(petal.size * .2, -petal.size * .9, petal.size * .65, -petal.size * .85, petal.size * .84, -petal.size * .3);
-          fallingCtx.bezierCurveTo(petal.size, petal.size * .25, petal.size * .12, petal.size * .45, 0, petal.size);
-          fallingCtx.fill();
-          fallingCtx.restore();
+          fallingCtx.drawImage(petal.sprite, -spriteWidth / 2 + petal.sprite.originX * spriteScale, -spriteHeight / 2 + petal.sprite.originY * spriteScale, spriteWidth, spriteHeight);
         }
+        fallingCtx.globalAlpha = 1;
+        fallingCtx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
       }
 
       function startFallingPetals() {
@@ -559,13 +694,17 @@
       }
 
       resizeFallingCanvas();
-      window.addEventListener('resize', resizeFallingCanvas, { passive: true });
+      function scheduleFallingResize() {
+        window.clearTimeout(fallingResizeTimer);
+        fallingResizeTimer = window.setTimeout(resizeFallingCanvas, 120);
+      }
+      window.addEventListener('resize', scheduleFallingResize, { passive: true });
       document.addEventListener('visibilitychange', () => document.hidden ? stopFallingPetals() : startFallingPetals());
       window.addEventListener('portfolio:modal-open', () => { modalOpen = true; stopFallingPetals(); });
       window.addEventListener('portfolio:modal-close', () => { modalOpen = false; startFallingPetals(); });
-      window.addEventListener('pagehide', stopFallingPetals);
+      window.addEventListener('pagehide', () => { window.clearTimeout(fallingResizeTimer); stopFallingPetals(); });
       window.addEventListener('pageshow', startFallingPetals);
-      if (orchard && 'ResizeObserver' in window) new ResizeObserver(resizeFallingCanvas).observe(orchard);
+      if (orchard && 'ResizeObserver' in window) new ResizeObserver(scheduleFallingResize).observe(orchard);
       if (orchard && 'IntersectionObserver' in window) {
         const visibilityObserver = new IntersectionObserver(entries => {
           inView = entries.some(entry => entry.isIntersecting);
